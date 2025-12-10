@@ -149,3 +149,24 @@ printfinit(void)
 {
   initlock(&pr.lock, "pr");
 }
+
+void
+backtrace(void)
+{
+  uint64 address;
+  uint64 fp;
+
+  struct proc *p = myproc();
+  uint64 kstack_bottom = p->kstack;
+
+  fp = r_fp();
+  while(1){
+    if(fp < kstack_bottom || fp >= kstack_bottom + PGSIZE){
+      break;
+    }
+
+    address = *(uint64*)(fp - 8);
+    printf("%p\n", (void*)address);
+    fp = *(uint64*)(fp - 16);
+  }
+}
