@@ -116,7 +116,7 @@ sys_sigalarm(void)
 
   argint(0, &interval);
   argaddr(1, &handler);
-  
+
   p->alarm_ticks = interval;
   p->alarm_remain = interval;
   p->handler = (void (*)())handler;
@@ -132,5 +132,12 @@ sys_sigalarm(void)
 uint64
 sys_sigreturn(void)
 {
-  return 0;
+  struct proc *p = myproc();
+  uint64 a0;
+
+  memmove(p->trapframe, &p->alarm_tf, sizeof(struct trapframe));
+  a0 = p->trapframe->a0;
+  p->alarm_return = 0;
+
+  return a0;
 }

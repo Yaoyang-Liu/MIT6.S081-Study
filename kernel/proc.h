@@ -107,6 +107,7 @@ struct proc {
   int alarm_ticks;
   int alarm_remain;
   int alarm_on;
+  int alarm_return;
   void (*handler)();
-  struct trapframe *alarm_tf;
+  struct trapframe alarm_tf;
 };

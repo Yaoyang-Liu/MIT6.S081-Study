@@ -82,12 +82,14 @@ usertrap(void)
 
   // give up the CPU if this is a timer interrupt.
   if(which_dev == 2){
-    if(p->alarm_ticks > 0 && p->alarm_on){
+    if(p->alarm_on){
       p->alarm_remain--;
-      if(p->alarm_remain == 0){
+      if(p->alarm_remain == 0 && p->alarm_return == 0){
+        memmove(&p->alarm_tf, p->trapframe, sizeof(struct trapframe));
         p->trapframe->epc = (uint64)p->handler;
-        //p->alarm_remain = p->alarm_ticks;
-        p->alarm_on = 0;
+        p->alarm_remain = p->alarm_ticks;
+        p->alarm_on = 1;
+        p->alarm_return = 1;
       }
     }
     yield();
