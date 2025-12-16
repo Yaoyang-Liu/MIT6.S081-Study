@@ -17,6 +17,10 @@ extern char etext[];  // kernel.ld sets this to end of kernel code.
 
 extern char trampoline[]; // trampoline.S
 
+extern int count[];
+
+extern struct spinlock ref_lock;
+
 // Make a direct-map page table for the kernel.
 pagetable_t
 kvmmake(void)
@@ -299,7 +303,6 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
@@ -307,20 +310,21 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
     if((*pte & PTE_V) == 0)
       continue;   // physical page hasn't been allocated
     pa = PTE2PA(*pte);
+    
+    *pte &= ~PTE_W;
+    *pte |= PTE_RSW;
+    sfence_vma();
+    
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
-      goto err;
+    if(mappages(new, i, PGSIZE, pa, flags) != 0){
+      uvmunmap(new, 0, i / PGSIZE, 1);
+      return -1;
     }
+    acquire(&ref_lock);
+    count[pa/PGSIZE]++;
+    release(&ref_lock);
   }
   return 0;
-
- err:
-  uvmunmap(new, 0, i / PGSIZE, 1);
-  return -1;
 }
 
 // mark a PTE invalid for user access.
@@ -352,12 +356,25 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
   
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0) {
+      // 没有映射,所以此时保留合理
       if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
+        printf("copyout first wrong!");
         return -1;
       }
     }
 
     pte = walk(pagetable, va0, 0);
+
+    if((*pte & PTE_RSW) != 0){
+      // printf("copyout is COWing!");
+      if((pa0 = vmfault(pagetable, va0, 0)) == 0){
+        printf("vmfault failed! in copyout");
+        return -1;
+      }
+      pte = walk(pagetable, va0, 0);
+      if(pte == 0)
+        return -1;
+    }
     // forbid copyout over read-only user text pages.
     if((*pte & PTE_W) == 0)
       return -1;
@@ -454,22 +471,61 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
 {
   uint64 mem;
   struct proc *p = myproc();
+  pte_t *PTEv;
+  uint64 pa, perm;
 
-  if (va >= p->sz)
+  if(va >= p->sz)
     return 0;
   va = PGROUNDDOWN(va);
-  if(ismapped(pagetable, va)) {
+
+  // 查找 PTE 
+  PTEv = walk(pagetable, va, 0);
+  if(ismapped(pagetable, va) == 0){
+    // 即 Lazy allocation
+    mem = (uint64) kalloc();
+    if(mem == 0)
+      return 0;
+    memset((void*)mem, 0 ,PGSIZE);
+    if(mappages(pagetable, va, PGSIZE, mem , PTE_W | PTE_R |PTE_U | PTE_V) != 0){
+      kfree((void*)mem);
+      return 0;
+    }
+    return mem;
+  }
+
+  pa = PTE2PA(*PTEv);
+  if(pa == 0)
+    return 0;
+  perm = PTE_FLAGS(*PTEv);
+
+  if(read == 0 && (perm & PTE_RSW)){
+    mem = (uint64) kalloc();
+    if(mem == 0){
+      setkilled(p);
+      return 0;
+    }
+
+    // 复制内容
+    memmove((void*)mem, (void*)pa, PGSIZE);
+
+    // 更新旧页表的引用计数
+    acquire(&ref_lock);
+    count[pa/PGSIZE]--;
+    release(&ref_lock);
+
+    *PTEv = PA2PTE(mem) | (perm & ~PTE_RSW) | PTE_W | PTE_V;
+
+    sfence_vma();
+    return mem;
+
+  }
+
+  if(read == 0 && (perm & PTE_W) == 0 && (perm & PTE_RSW) == 0){
+    printf("vmfault :illegal write");
+    setkilled(p);
     return 0;
   }
-  mem = (uint64) kalloc();
-  if(mem == 0)
-    return 0;
-  memset((void *) mem, 0, PGSIZE);
-  if (mappages(p->pagetable, va, PGSIZE, mem, PTE_W|PTE_U|PTE_R) != 0) {
-    kfree((void *)mem);
-    return 0;
-  }
-  return mem;
+  return 0;
 }
 
 int
