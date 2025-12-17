@@ -23,16 +23,16 @@ struct {
   struct run *freelist;
 } kmem;
 
-int count[PHYSTOP/PGSIZE];
+int count[(PHYSTOP-KERNBASE)/PGSIZE];
 
 struct spinlock ref_lock;
 
 void
 kinit()
 {
-  memset(count, 0, sizeof(count));
   initlock(&kmem.lock, "kmem");
   initlock(&ref_lock, "ref_lock");
+  memset(count, 0, sizeof(count));
   freerange(end, (void*)PHYSTOP);
 }
 
@@ -60,9 +60,9 @@ kfree(void *pa)
     panic("kfree");
 
   acquire(&ref_lock);
-  if(count[(uint64)pa/PGSIZE] > 0){
-    count[(uint64)pa/PGSIZE]--;
-    if(count[(uint64)pa/PGSIZE] > 0){
+  if(count[((uint64)pa-KERNBASE)/PGSIZE] > 0){
+    count[((uint64)pa-KERNBASE)/PGSIZE]--;
+    if(count[((uint64)pa-KERNBASE)/PGSIZE] > 0){
       release(&ref_lock);
       return;
     }
@@ -91,10 +91,9 @@ kalloc(void)
   acquire(&kmem.lock);
   r = kmem.freelist;
   if(r){
-    count[(uint64)r/PGSIZE] = 1;
+    count[((uint64)r-KERNBASE)/PGSIZE] = 1;
     kmem.freelist = r->next;
   }
-  else printf("kalloc: out of memory\n");
   release(&kmem.lock);
 
   if(r)

@@ -321,7 +321,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       return -1;
     }
     acquire(&ref_lock);
-    count[pa/PGSIZE]++;
+    count[(pa-KERNBASE)/PGSIZE]++;
     release(&ref_lock);
   }
   return 0;
@@ -349,16 +349,20 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
   uint64 n, va0, pa0;
   pte_t *pte;
 
+  if(dstva >= MAXVA || dstva + len < dstva) // 检查溢出和上限
+    return -1;
+  if(dstva < PGSIZE) // 拒绝访问第一页（通常未映射，防 NULL 解引用）
+    return -1;  
+    
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
     if(va0 >= MAXVA)
       return -1;
-  
+    
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0) {
       // 没有映射,所以此时保留合理
       if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
-        printf("copyout first wrong!");
         return -1;
       }
     }
@@ -478,6 +482,7 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
     return 0;
   va = PGROUNDDOWN(va);
 
+  if(va >= MAXVA || va < PGSIZE) return 0;
   // 查找 PTE 
   PTEv = walk(pagetable, va, 0);
   if(ismapped(pagetable, va) == 0){
@@ -509,9 +514,7 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
     memmove((void*)mem, (void*)pa, PGSIZE);
 
     // 更新旧页表的引用计数
-    acquire(&ref_lock);
-    count[pa/PGSIZE]--;
-    release(&ref_lock);
+    kfree((void*)pa);
 
     *PTEv = PA2PTE(mem) | (perm & ~PTE_RSW) | PTE_W | PTE_V;
 
