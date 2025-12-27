@@ -104,8 +104,23 @@ e1000_transmit(char *buf, int len)
   // return -1 on failure (e.g., there is no descriptor available)
   // so that the caller knows to free buf.
   //
+  acquire(&e1000_lock);
+  uint32 tdt;
 
-  
+  tdt = regs[E1000_TDT];
+
+  if(!(tx_ring[tdt].status & E1000_TXD_STAT_DD)){
+    release(&e1000_lock);
+    return -1;
+  }
+  if(tx_ring[tdt].addr){
+    kfree((void*)tx_ring[tdt].addr);
+  }
+  tx_ring[tdt].addr = (uint64)buf;
+  tx_ring[tdt].length = (uint16)len;
+  tx_ring[tdt].cmd = E1000_TXD_CMD_EOP | E1000_TXD_CMD_RS;
+  regs[E1000_TDT] = (tdt + 1) % TX_RING_SIZE;
+  release(&e1000_lock);
   return 0;
 }
 
@@ -118,7 +133,19 @@ e1000_recv(void)
   // Check for packets that have arrived from the e1000
   // Create and deliver a buf for each packet (using net_rx()).
   //
-
+  uint32 rdt;
+  uint16 len;
+  while(1){
+    rdt = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
+    if(!(rx_ring[rdt].status & E1000_RXD_STAT_DD)){
+      break;
+    }
+    len = rx_ring[rdt].length;
+    net_rx((char *)rx_ring[rdt].addr, (int)len);
+    rx_ring[rdt].addr = (uint64)kalloc();
+    rx_ring[rdt].status = 0;
+    regs[E1000_RDT] = rdt;
+  }
 }
 
 void
