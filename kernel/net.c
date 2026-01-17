@@ -17,12 +17,16 @@ static uint32 local_ip = MAKE_IP_ADDR(10, 0, 2, 15);
 // qemu host's ethernet address.
 static uint8 host_mac[ETHADDR_LEN] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 };
 
+static struct port_queue port_list[65537] = {};
+
 static struct spinlock netlock;
+static struct spinlock port_lock;
 
 void
 netinit(void)
 {
   initlock(&netlock, "netlock");
+  initlock(&port_lock, "port_lock");
 }
 
 
@@ -37,6 +41,15 @@ sys_bind(void)
   //
   // Your code here.
   //
+  int port;
+
+  argint(0, &port);
+
+  if(port_list[port].binded == 1){
+    return 0;
+  }
+  port_list[port].binded = 1;
+  port_list[port].port_data = NULL;
 
   return -1;
 }
@@ -77,7 +90,56 @@ sys_recv(void)
   //
   // Your code here.
   //
-  return -1;
+  struct proc* p = myproc();
+  int dport;
+  uint32 src;
+  uint64 srcaddr;
+  uint16 sport;
+  uint64 sportaddr;
+  uint64 buf;
+  int maxlen;
+
+  argint(0, &dport);
+  argaddr(1, &srcaddr);
+  argaddr(2, &sportaddr);
+  argaddr(3, &buf);
+  argint(4, &maxlen);
+  
+  if(port_list[dport].binded == 0){
+    return -1;
+  }
+  acquire(&port_lock);
+  while(port_list[dport].port_data == NULL){
+    sleep(&port_list[dport], &port_lock);
+  }
+  struct port_node *node = port_list[dport].port_data;
+  struct eth *eth = (struct eth *) node->packet;
+  struct ip *ip = (struct ip *) (eth + 1);
+  src = ntohl(ip->ip_src);
+  struct udp *udp = (struct udp *) (ip + 1);
+  sport = ntohs(udp->sport);
+  if(copyout(p->pagetable, srcaddr, (char *)&src, sizeof(src)) < 0){
+    release(&port_lock);
+    return -1;
+  }
+  if(copyout(p->pagetable, sportaddr, (char *)&sport, sizeof(sport)) < 0){
+    release(&port_lock);
+    return -1;
+  }
+  int len = ntohs(udp->ulen) - sizeof(*udp);
+  if(len > maxlen){
+    len = maxlen;
+  }
+  char *payload = (char *) (udp + 1);
+  if(copyout(p->pagetable, buf, payload, len) < 0){
+    release(&port_lock);
+    return -1;
+  }
+  port_list[dport].port_data = port_list[dport].port_data->next;
+  kfree(node->packet);
+  kfree(node);
+  release(&port_lock);
+  return len;
 }
 
 // This code is lifted from FreeBSD's ping.c, and is copyright by the Regents
@@ -191,7 +253,43 @@ ip_rx(char *buf, int len)
   //
   // Your code here.
   //
-  
+  struct eth *eth = (struct eth *) buf;
+  struct ip *ip = (struct ip *) (eth + 1);
+  if(ip->ip_p != IPPROTO_UDP){
+    kfree(buf);
+    return;
+  }
+  struct udp *udp = (struct udp *) (ip + 1);
+  uint64 dport = ntohs(udp->dport);
+  acquire(&port_lock);
+  if(port_list[dport].binded == 0){
+    kfree(buf);
+    release(&port_lock);
+    return;
+  }
+  int cnt = 0;
+  for(struct port_node *p = port_list[dport].port_data; p; p = p->next){
+    cnt++;
+  }
+  if(cnt >= 16){
+    kfree(buf);
+    release(&port_lock);
+    return;
+  }
+  struct port_node *node = (struct port_node *)kalloc();
+  node->packet = buf;
+  node->next = NULL;
+  if (port_list[dport].port_data == NULL) {
+    port_list[dport].port_data = node;
+  } else {
+    struct port_node *p = port_list[dport].port_data;
+    while (p->next != NULL) {
+      p = p->next;
+    }
+    p->next = node;
+  }
+  release(&port_lock);
+  wakeup(&port_list[dport]);
 }
 
 //

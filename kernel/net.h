@@ -125,3 +125,15 @@ struct dns_data {
   uint32 ttl;
   uint16 len;
 } __attribute__((packed));
+
+struct port_node {
+  char *packet;
+  struct port_node *next;
+};
+
+struct port_queue {
+  int binded;
+  struct port_node *port_data;
+};
+
+#define NULL (void*)0
