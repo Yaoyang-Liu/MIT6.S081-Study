@@ -16,5 +16,8 @@ struct spinlock {
 struct rwspinlock {
   // Replace this with your implementation.
   struct spinlock l;
+  volatile int readers;
+  volatile int writer;
+  volatile int wait_writers;
 };
 #endif
